@@ -322,13 +322,13 @@ function spectral(x,sr){
   const g=1/peak,fft=makeFFT(N),win=new Float32Array(N);
   for(let i=0;i<N;i++)win[i]=0.5-0.5*Math.cos(2*Math.PI*i/N);
   const re=new Float32Array(N),im=new Float32Array(N);
-  const flux=new Float32Array(nF),rms=new Float32Array(nF),cen=new Float32Array(nF),den=new Float32Array(nF),cl=new Float32Array(nF),snr=new Float32Array(nF),lo=new Float32Array(nF),hi=new Float32Array(nF);
+  const flux=new Float32Array(nF),rms=new Float32Array(nF),cen=new Float32Array(nF),den=new Float32Array(nF),cl=new Float32Array(nF),snr=new Float32Array(nF),lo=new Float32Array(nF),hi=new Float32Array(nF),b2=new Float32Array(nF),b3=new Float32Array(nF),b4=new Float32Array(nF);
   const lf=new Float32Array(bins);for(let k=1;k<bins;k++)lf[k]=Math.log2(k*sr/N);
   // Flux is summed over log-spaced bands so a dull thump counts as much as a bright hiss
   const NB=24,kLo=Math.max(1,Math.round(100*N/sr)),kHi=Math.min(bins-1,Math.round(11000*N/sr)),nb=kHi-kLo+1;
   const band=new Uint8Array(bins),lr=Math.log(kHi/kLo);
   for(let k=kLo;k<=kHi;k++)band[k]=Math.min(NB-1,Math.floor(NB*Math.log(k/kLo)/lr));
-  const P=new Float32Array(nF*nb),kLow=Math.round(400*N/sr),kHigh=Math.round(5000*N/sr);
+  const P=new Float32Array(nF*nb),kLow=Math.round(400*N/sr),kHigh=Math.round(5000*N/sr),k1500=Math.round(1500*N/sr),k3000=Math.round(3000*N/sr);
   for(let f=0;f<nF;f++){
     const o=f*H;let e=0;
     for(let i=0;i<N;i++){const v=x[o+i];e+=v*v;re[i]=v*g*win[i];im[i]=0;}
@@ -341,23 +341,82 @@ function spectral(x,sr){
     for(let k=0;k<nb;k++){for(let f=0;f<nF;f++)col[f]=P[f*nb+k];col.sort();nz[k]=col[q]*4.48;nSum+=nz[k];}} // for noise, the 20th percentile of power is 0.223 x its mean
   const ring=[new Float32Array(NB),new Float32Array(NB),new Float32Array(NB)],acc=new Float32Array(NB);
   for(let f=0;f<nF;f++){
-    const cur=ring[f%3],old=ring[(f+1)%3];let fl=0,num=0,dn=0,raw=0,el=0,eh=0;acc.fill(0);
+    const cur=ring[f%3],old=ring[(f+1)%3];let fl=0,num=0,dn=0,raw=0,el=0,eh=0,e2=0,e3=0,e4=0;acc.fill(0);
     for(let k=kLo;k<=kHi;k++){const p=P[f*nb+k-kLo];raw+=p;let c=p-1.5*nz[k-kLo];if(c<0)c=0; // a little over-subtraction
-      acc[band[k]]+=Math.sqrt(c);num+=lf[k]*c;dn+=c;if(k<kLow)el+=c;else if(k>kHigh)eh+=c;}
+      acc[band[k]]+=Math.sqrt(c);num+=lf[k]*c;dn+=c;if(k<kLow)el+=c;else if(k>kHigh)eh+=c;else if(k<k1500)e2+=c;else if(k<k3000)e3+=c;else e4+=c;}
     for(let b=0;b<NB;b++){const lm=Math.log(1+acc[b]);if(f>=2){const d=lm-old[b];if(d>0)fl+=d;}cur[b]=lm;}
-    flux[f]=fl;den[f]=dn;cen[f]=dn>0?num/dn:0;lo[f]=dn>0?el/dn:0;hi[f]=dn>0?eh/dn:0;
+    flux[f]=fl;den[f]=dn;cen[f]=dn>0?num/dn:0;lo[f]=dn>0?el/dn:0;hi[f]=dn>0?eh/dn:0;b2[f]=dn>0?e2/dn:0;b3[f]=dn>0?e3/dn:0;b4[f]=dn>0?e4/dn:0;
     cl[f]=raw>0?rms[f]*Math.sqrt(dn/raw):0;          // level of what stands out above the noise
     snr[f]=nSum>0?dn/nSum:1e6;
   }
   let dmax=0;for(let f=0;f<nF;f++)if(den[f]>dmax)dmax=den[f];
-  return {N,H,nF,flux,rms,cl,snr,cen,den,lo,hi,peak,noisy:dmax>0&&nSum/dmax>3e-4}; // background within ~35 dB of the loudest moment
+  return {N,H,nF,flux,rms,cl,snr,cen,den,lo,hi,b2,b3,b4,peak,noisy:dmax>0&&nSum/dmax>3e-4}; // background within ~35 dB of the loudest moment
+}
+
+/* The analysis of the version that worked well in a quiet room (2026-11-19 afternoon): raw spectrum from 80 Hz,
+   no noise removal. Also measures the energy shares that the Claps & snaps switch and corrections use. */
+function spectralPlain(x,sr){
+  const N=sr>=32000?1024:512,H=N>>2,bins=N>>1;
+  const nF=x.length>=N?Math.floor((x.length-N)/H)+1:0;
+  let peak=1e-4;for(let i=0;i<x.length;i++){const a=x[i]<0?-x[i]:x[i];if(a>peak)peak=a;}
+  const g=1/peak,fft=makeFFT(N),win=new Float32Array(N);
+  for(let i=0;i<N;i++)win[i]=0.5-0.5*Math.cos(2*Math.PI*i/N);
+  const re=new Float32Array(N),im=new Float32Array(N);
+  const flux=new Float32Array(nF),rms=new Float32Array(nF),cen=new Float32Array(nF),den=new Float32Array(nF);
+  const sh=[0,1,2,3,4].map(()=>new Float32Array(nF));
+  const lf=new Float32Array(bins);for(let k=1;k<bins;k++)lf[k]=Math.log2(k*sr/N);
+  const NB=24,kLo=Math.max(1,Math.round(80*N/sr)),kHi=Math.min(bins-1,Math.round(11000*N/sr));
+  const edges=[400,1500,3000,5000].map(f=>Math.round(f*N/sr)),bandOf=new Uint8Array(bins);
+  for(let k=0;k<bins;k++){let b=0;while(b<4&&k>=edges[b])b++;bandOf[k]=b;}
+  const band=new Uint8Array(bins),lr=Math.log(kHi/kLo);
+  for(let k=kLo;k<=kHi;k++)band[k]=Math.min(NB-1,Math.floor(NB*Math.log(k/kLo)/lr));
+  const ring=[new Float32Array(NB),new Float32Array(NB),new Float32Array(NB)],acc=new Float32Array(NB),es=new Float64Array(5);
+  for(let f=0;f<nF;f++){
+    const o=f*H;let e=0;
+    for(let i=0;i<N;i++){const v=x[o+i];e+=v*v;re[i]=v*g*win[i];im[i]=0;}
+    rms[f]=Math.sqrt(e/N);fft(re,im);
+    const cur=ring[f%3],old=ring[(f+1)%3];let fl=0,num=0,dn=0;acc.fill(0);es.fill(0);
+    for(let k=kLo;k<=kHi;k++){const p=re[k]*re[k]+im[k]*im[k];acc[band[k]]+=Math.sqrt(p);num+=lf[k]*p;dn+=p;es[bandOf[k]]+=p;}
+    for(let b=0;b<NB;b++){const lm=Math.log(1+acc[b]);if(f>=2){const d=lm-old[b];if(d>0)fl+=d;}cur[b]=lm;}
+    flux[f]=fl;den[f]=dn;cen[f]=dn>0?num/dn:0;for(let b=0;b<5;b++)sh[b][f]=dn>0?es[b]/dn:0;
+  }
+  return {N,H,nF,flux,rms,cen,den,sh,peak};
+}
+function detectHitsPlain(x,sr,sens){
+  const sp=spectralPlain(x,sr),{flux,rms,cen,den,sh,N,H,nF}=sp;
+  let fmax=0;for(let i=0;i<nF;i++)if(flux[i]>fmax)fmax=flux[i];
+  if(fmax<=0)return [];
+  const thr=0.12*fmax/sens,m=Math.max(2,Math.round(0.03*sr/H)),w=Math.round(0.12*sr/H);
+  let c=[];
+  for(let n=2;n<nF;n++){
+    const v=flux[n];if(v<thr)continue;
+    let isMax=true;
+    for(let j=Math.max(0,n-m);j<=Math.min(nF-1,n+m);j++)if(flux[j]>v||(flux[j]===v&&j<n)){isMax=false;break;}
+    if(!isMax)continue;
+    let s=0,k=0;for(let j=Math.max(0,n-w);j<n-2;j++){s+=flux[j];k++;}
+    if(k&&v<1.5*s/k)continue;
+    let level=0,lf=n;for(let j=n;j<Math.min(nF,n+7);j++)if(rms[j]>level){level=rms[j];lf=j;}
+    let cs=0,ds=0;const ss=[0,0,0,0,0];for(let j=n;j<Math.min(nF,n+4);j++){cs+=cen[j]*den[j];ds+=den[j];for(let b=0;b<5;b++)ss[b]+=sh[b][j]*den[j];}
+    let q=lf;while(q<nF&&rms[q]>=0.3*level)q++;
+    const r2=x=>ds>0?Math.round(x/ds*100)/100:0,shv=ss.map(r2);
+    c.push({t:(n*H+N*0.5)/sr-0.003,flux:v,level,f:ds>0?Math.round(cs/ds*100)/100:9,lo:shv[0],hi:shv[4],sh:shv,dur:(q-n)*H/sr});
+  }
+  let lmax=0;for(const h of c)if(h.level>lmax)lmax=h.level;
+  const gate=Math.max(0.003,0.06*lmax)/sens;
+  c=c.filter(h=>h.level>=gate);
+  const out=[];
+  for(const h of c){const l=out[out.length-1];
+    if(l&&h.t-l.t<0.07){if(h.flux>l.flux)out[out.length-1]=h;}else out.push(h);}
+  for(let i=0;i<out.length;i++){const nx=out[i+1];if(nx)out[i].dur=Math.min(out[i].dur,nx.t-out[i].t);}
+  return out;
 }
 
 /* ---------- Percussive hits: time, loudness, brightness, ring length ---------- */
 function detectHits(x,sr,sens){
   sens=sens||1;
-  x=highpass(highpass(x,sr,90),sr,90); // steep low cut: road bumps and engine rumble sit below the lowest beatboxed kick
-  const sp=spectral(x,sr),{flux,cl:rms,snr,cen,den,lo,hi,N,H,nF,noisy}=sp; // levels are measured after the background is removed
+  const x0=x;x=highpass(highpass(x,sr,90),sr,90); // steep low cut: road bumps and engine rumble sit below the lowest beatboxed kick
+  const sp=spectral(x,sr),{flux,cl:rms,snr,cen,den,lo,hi,b2,b3,b4,N,H,nF,noisy}=sp;
+  if(!noisy)return detectHitsPlain(x0,sr,sens); // a quiet room: the plain analysis, as in the version that worked well // levels are measured after the background is removed
   let fmax=0;for(let i=0;i<nF;i++)if(flux[i]>fmax)fmax=flux[i];
   if(fmax<=0)return [];
   const thr=0.12*fmax/sens,m=Math.max(2,Math.round(0.03*sr/H)),w=Math.round(0.12*sr/H);
@@ -371,11 +430,12 @@ function detectHits(x,sr,sens){
     if(k&&v<1.5*s/k)continue;
     let level=0,lf=n,sn=0;for(let j=n;j<Math.min(nF,n+7);j++){if(rms[j]>level){level=rms[j];lf=j;}if(snr[j]>sn)sn=snr[j];}
     if(sn<1/sens)continue; // must stand clearly above the background noise
-    let cs=0,ds=0,ls=0,hs=0;for(let j=n;j<Math.min(nF,n+4);j++){cs+=cen[j]*den[j];ls+=lo[j]*den[j];hs+=hi[j]*den[j];ds+=den[j];}
+    let cs=0,ds=0,ls=0,hs=0,s2=0,s3=0,s4=0;for(let j=n;j<Math.min(nF,n+4);j++){cs+=cen[j]*den[j];ls+=lo[j]*den[j];hs+=hi[j]*den[j];s2+=b2[j]*den[j];s3+=b3[j]*den[j];s4+=b4[j]*den[j];ds+=den[j];}
     let q=lf;while(q<nF&&rms[q]>=0.3*level)q++;
     const fc=ds>0?Math.round(cs/ds*100)/100:9;
     if(noisy&&fc<7.64)continue; // in a noisy place, nothing a mouth or hand makes is centred below 200 Hz: that is rumble or a bump
-    c.push({t:(n*H+N*0.5)/sr-0.003,flux:v,level,f:fc,lo:ds>0?Math.round(ls/ds*100)/100:0,hi:ds>0?Math.round(hs/ds*100)/100:0,dur:(q-n)*H/sr});
+    const r2=x=>ds>0?Math.round(x/ds*100)/100:0;
+    c.push({t:(n*H+N*0.5)/sr-0.003,flux:v,level,f:fc,lo:r2(ls),hi:r2(hs),sh:[r2(ls),r2(s2),r2(s3),r2(s4),r2(hs)],dur:(q-n)*H/sr}); // sh: energy shares <400, 400-1500, 1500-3000, 3000-5000, >5000 Hz
   }
   let lmax=0;for(const h of c)if(h.level>lmax)lmax=h.level;
   const gate=Math.max(0.003,0.06*lmax)/sens;
@@ -407,7 +467,7 @@ function kmeans1d(v,k){
    known = [{f,lo,hi,drum}] from hits already on the track and from the user's own corrections: a group of
    hits that sounds like one of them follows it, but never against the sound itself (no low energy: no kick). */
 const KICK_LO=0.05,L2=Math.log2;
-const bright=h=>h.f+2*h.hi; // centre in octaves, plus how much of the sound sits above 5 kHz
+// "ts" lives above 3 kHz with little at 1.5-3 kHz; a "k" has its main energy at 1.5-3 kHz even when it hisses a bit
 function labelDrums(hits,mode,known,hands){
   if(!hits.length)return hits;
   const vel=()=>{ // loudness is judged within each drum: a soft "ts" next to a loud "b" is still a full hat
@@ -415,41 +475,63 @@ function labelDrums(hits,mode,known,hands){
     for(const h of hits){const dB=20*Math.log10(h.level/mx[h.drum==='ohat'?'hat':h.drum]);h.v=Math.round(clamp(118+dB*3.5,25,127));}
     return hits;};
   if(mode==='hat'){for(const h of hits){h.drum=h.dur>0.16?'ohat':'hat';h.cls=h.drum;}return vel();}
-  // 1. kick by its low energy
-  for(const h of hits)h.cls=h.lo>=KICK_LO?'kick':null;
-  // 2. snare or hat for the rest
-  const rest=hits.filter(h=>!h.cls).sort((a,b)=>bright(a)-bright(b));
+  if(hands&&mode==='kit')return handsDrums(hits,known,vel);
+  // Mouth sounds. Kick: real energy below 400 Hz ("p", "b"; a "k" or "ts" has none).
+  // Snare or hat: the sorting of the version that worked well — brightness, grouped within the take and compared
+  // with the snares and hats already on the track (and your corrections).
+  for(const h of hits)if(h.lo>=KICK_LO){h.drum='kick';h.cls='kick';}
+  { // the low sounds follow the track and your corrections when those say something else (e.g. a "p" you moved to snare)
+    const low=hits.filter(h=>h.drum==='kick');
+    if(low.length){const m=low.reduce((q,h)=>q+h.f,0)/low.length,sum={},n={};
+      for(const k of known||[]){const c=CLS[k.drum]||k.drum;if(isFinite(k.f)&&(k.lo==null||k.lo>=0.03)){sum[c]=(sum[c]||0)+k.f;n[c]=(n[c]||0)+1;}}
+      let best=null,bd=0.6;for(const c in n){const dd=Math.abs(sum[c]/n[c]-m);if(dd<bd){bd=dd;best=c;}}
+      if(best&&best!=='kick'&&(mode==='kit'||best==='snare'))for(const h of low){h.drum=best;h.cls=best;}}
+  }
+  const rest=hits.filter(h=>h.drum!=='kick');
   if(rest.length){
-    let gi=-1,gap=0;for(let i=1;i<rest.length;i++){const g=bright(rest[i])-bright(rest[i-1]);if(g>gap){gap=g;gi=i;}}
-    const mf=a=>a.reduce((q,h)=>q+h.f,0)/a.length;
-    if(hands){ // claps and snaps can be as bright as a dark "ts", but they don't hiss: a hat needs 40% of its energy above 5 kHz
-      for(const h of rest)h.cls=h.hi>=0.4?'hat':'snare';
-    }else if(gi>0&&gap>=0.6&&mf(rest.slice(gi))>=L2(3000)){ // two kinds in this take: the brighter one is the hat
-      rest.forEach((h,i)=>h.cls=i<gi?'snare':'hat');
-    }else{ // one kind: fixed limits
-      for(const h of rest)h.cls=h.hi>=0.32||h.f>=L2(4500)?'hat':'snare'; // the hiss above 5 kHz is what makes a "ts"
+    const names=['snare','hat'],K=mode==='kit'?2:1,v=rest.map(h=>h.f);
+    const ks=[0,0],kn=[0,0];
+    for(const k of known||[]){const c=CLS[k.drum]||k.drum,ci=names.indexOf(c);if(ci>=0&&ci<K&&isFinite(k.f)){ks[ci]+=k.f;kn[ci]++;}}
+    const anyKnown=kn[0]+kn[1]>0;
+    let groups=null;
+    for(let k=Math.min(K,rest.length);k>=1&&!groups;k--){
+      const km=kmeans1d(v,k);let g=[];
+      for(let j=0;j<k;j++){const idx=[];for(let i=0;i<v.length;i++)if(km.asg[i]===j)idx.push(i);if(idx.length)g.push({mean:km.c[j],idx});}
+      g.sort((a,b)=>a.mean-b.mean);
+      // split only where the sounds really fall apart: centres 0.7 octave apart and a clear gap between the groups
+      let ok=true;for(let j=1;j<g.length;j++){const hiPrev=Math.max(...g[j-1].idx.map(i=>v[i])),loNext=Math.min(...g[j].idx.map(i=>v[i]));
+        if(g[j].mean-g[j-1].mean<0.7||loNext-hiPrev<0.6)ok=false;}
+      if(ok||k===1)groups=g;
     }
-  }
-  // 3. references: a group of similar hits (same kind, no octave gap) follows the drum most of them match
-  const refs=(known||[]).filter(k=>isFinite(k.f)&&k.lo!=null&&k.hi!=null).map(k=>({f:k.f,lo:k.lo,hi:k.hi,drum:CLS[k.drum]||k.drum}));
-  if(refs.length)for(const c of ['kick','snare','hat']){
-    const grp=hits.filter(h=>h.cls===c).sort((a,b)=>a.f-b.f),groups=[];let g=[];
-    for(const h of grp){if(g.length&&h.f-g[g.length-1].f>=1){groups.push(g);g=[];}g.push(h);}if(g.length)groups.push(g);
-    for(const g of groups){const votes={};
-      for(const h of g){let best=null,bd=2.4;
-        for(const r of refs){const dist=Math.abs(h.f-r.f)/0.5+Math.abs(h.lo-r.lo)/0.1+Math.abs(h.hi-r.hi)/0.15;if(dist<bd){bd=dist;best=r;}}
-        if(best)votes[best.drum]=(votes[best.drum]||0)+1;}
-      let win=c,wn=0;for(const k in votes)if(votes[k]>wn){wn=votes[k];win=k;}
-      for(const h of g)if(!(win==='kick'&&h.lo<0.04)&&!(win==='hat'&&h.hi<0.15&&h.f<L2(2500)))h.cls=win; // never against the sound itself
+    const rule=groups.map(g=>{
+      const m=g.mean;let near=-1,nd=0.6,lb=0,ub=K-1;
+      for(let c=0;c<K;c++){if(!kn[c])continue;const kc=ks[c]/kn[c],d=Math.abs(m-kc);
+        if(d<nd){nd=d;near=c;}
+        if(m>kc+0.6)lb=Math.max(lb,Math.min(K-1,c+1));if(m<kc-0.6)ub=Math.min(ub,Math.max(0,c-1));}
+      return {m,near,lb,ub};
+    });
+    let lab;
+    if(groups.length===1){const r=rule[0];
+      if(r.near>=0)lab=[r.near];
+      else{const a=K===2&&r.m>=L2(4200)?1:0;lab=[r.lb<=r.ub?clamp(a,r.lb,r.ub):a];} // one kind, nothing to compare with: hat only when clearly bright
+    }else{ // two groups: the brighter one is the hat, unless the track says otherwise
+      const proto=[L2(3000),L2(8000)];let best=null,bc=1e9;
+      const walk=(gi,from,acc,cost)=>{if(cost>=bc)return;if(gi===groups.length){bc=cost;best=acc.slice();return;}
+        for(let c=from;c<=K-(groups.length-gi);c++){const r=rule[gi];
+          const cc=r.near>=0?(c===r.near?0:4):Math.abs(r.m-proto[c])+(c<r.lb||c>r.ub?3:0);
+          acc.push(c);walk(gi+1,c+1,acc,cost+cc);acc.pop();}};
+      walk(0,0,[],0);lab=best;
     }
+    groups.forEach((g,gi)=>g.idx.forEach(i=>{rest[i].drum=names[lab[gi]];rest[i].cls=rest[i].drum;}));
   }
-  // 4. the drum that plays
+  if(mode==='kit')for(const h of hits)if(h.drum==='hat'&&h.dur>0.16)h.drum='ohat'; // a held "tsss" is an open hat
+  return vel();
+}
+/* Claps & snaps switch: hand sounds take the snare's place (darker = clap, brighter = snap); "p" and "ts" still work. */
+function handsDrums(hits,known,vel){
+  for(const h of hits)h.cls=h.lo>=KICK_LO?'kick':(h.hi>=0.4?'hat':'snare');
   const sn=hits.filter(h=>h.cls==='snare');
-  for(const h of hits){let d=h.cls;
-    if(d==='hat'&&mode==='kit'&&h.dur>0.16)d='ohat'; // a held "tsss" is an open hat
-    if(d==='hat'&&mode==='kicksnare')d='snare';
-    if(d==='snare'&&hands&&mode==='kit')d=handOf(h,sn);
-    h.drum=d;}
+  for(const h of hits)h.drum=h.cls==='hat'&&h.dur>0.16?'ohat':h.cls==='snare'?handOf(h,sn):h.cls;
   return vel();
 }
 const CLS={kick:'kick',snare:'snare',clap:'snare',snap:'snare',hat:'hat',ohat:'hat',crash:'hat'};
@@ -519,7 +601,8 @@ function segmentNotes(pt){
     const med=median(cur.fv.map(a=>a[1]));
     if(Math.abs(v-med)>0.8){
       let ok=true;
-      for(let j=1;j<=2;j++){const q=p[f+j];if(q===undefined||isNaN(q)||Math.abs(q-med)<=0.8||Math.sign(q-med)!==Math.sign(v-med))ok=false;}
+      const hold=Math.max(2,Math.round(0.045*fs/hop)); // the new pitch must hold ~50 ms: shorter excursions are wobble or vibrato
+      for(let j=1;j<=hold;j++){const q=p[f+j];if(q===undefined||isNaN(q)||Math.abs(q-med)<=0.8||Math.sign(q-med)!==Math.sign(v-med))ok=false;}
       if(ok){close(f);cur=open(f,'pitch');cur.fv.push([f,v]);continue;}
     }else cur.fv.push([f,v]);
     const e=rms[f];
@@ -550,6 +633,21 @@ function segmentNotes(pt){
   for(const n of b){const pv=out[out.length-1];
     if(pv&&pv.end===n.start&&n.bound==='pitch'&&Math.round(pv.p)===Math.round(n.p)){pv.end=n.end;pv.level=Math.max(pv.level,n.level);}
     else out.push(n);}
+  // Wobble: a voice drifts around the note it means. A brief side-step of up to 2 semitones joins the note next to it,
+  // and note - short excursion - same note becomes one note. Real steps (held longer, or bigger) stay.
+  const sec=n=>(n.end-n.start)*hop/fs,touch=(a,b)=>a&&b&&a.end===b.start&&b.bound==='pitch',near=(a,b,s)=>Math.abs(Math.round(a.p)-Math.round(b.p))<=s;
+  let changed=true;
+  while(changed){changed=false;
+    for(let i=0;i<out.length;i++){const a=out[i],b=out[i+1],c=out[i+2];
+      if(touch(a,b)&&touch(b,c)&&Math.round(a.p)===Math.round(c.p)&&near(a,b,2)&&sec(b)<0.25&&sec(b)<Math.max(sec(a),sec(c))){
+        a.end=c.end;a.level=Math.max(a.level,b.level,c.level);out.splice(i+1,2);changed=true;break;}}
+    if(changed)continue;
+    for(let i=0;i<out.length;i++){const b=out[i];if(sec(b)>=0.13)continue;
+      const a=touch(out[i-1],b)&&near(out[i-1],b,2)&&sec(out[i-1])>sec(b)?out[i-1]:null,c=touch(b,out[i+1])&&near(b,out[i+1],2)&&sec(out[i+1])>sec(b)?out[i+1]:null;
+      const into=a&&c?(sec(a)>=sec(c)?a:c):a||c;if(!into)continue;
+      if(into===a)a.end=b.end;else{c.start=b.start;c.bound=b.bound;}
+      into.level=Math.max(into.level,b.level);out.splice(i,1);changed=true;break;}
+  }
   return out.map(n=>({t:(n.start*hop+W*0.5)/fs-0.001,d:(n.end-n.start)*hop/fs,p:n.p,level:n.level}));
 }
 
@@ -584,7 +682,7 @@ function analyse(m){
   if(m.mode==='melodic')return {events:detectNotes(m.x,m.sr,m.sens,m.noise)};
   if(m.mode==='audio'){const t=firstSound(m.x,m.sr);return {events:t<0?[]:[{t}]};}
   const hits=labelDrums(detectHits(m.x,m.sr,m.sens),m.mode,m.known,!!m.hands);
-  return {events:hits.map(h=>({t:h.t,d:h.dur,drum:h.drum,cls:h.cls,v:h.v,f:h.f,lo:h.lo,hi:h.hi}))};
+  return {events:hits.map(h=>({t:h.t,d:h.dur,drum:h.drum,cls:h.cls,v:h.v,f:h.f,lo:h.lo,hi:h.hi,sh:h.sh}))};
 }
 
 /* Delay between scheduled clicks and where they show up in the recording (latency calibration) */

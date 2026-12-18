@@ -105,6 +105,17 @@ let fails = 0; const check = (name, ok, extra) => { console.log((ok ? 'PASS ' : 
       const r=D.analyse({mode:'kit',x,sr,sens:1,hands}).events;tot+=want.length;
       want.forEach((w,i)=>{const h=r.find(h=>Math.abs(h.t-(0.2+i*0.4))<0.05);if(h&&h.drum===w)ok++;else if(bad.length<4)bad.push((h?h.drum:'none')+'@'+(h?Math.round(2**h.f):''));});}
     check(name+' (≥95% right)',ok>=0.95*tot,ok+'/'+tot+(bad.length?'  e.g. '+bad.join(' '):''));};
+  { // your two cases: kick and snare first, then a take with only hats, or only "k", against what the track holds
+    let okH=0,okK=0,tot=0;
+    for(let s=0;s<40;s++){
+      const base=D.analyse({mode:'kit',x:place(1.9,[[0.2,S.p(0.5)],[0.6,S.k(0.5)],[1.0,S.p(0.5)],[1.4,S.k(0.5)]]),sr,sens:1}).events;
+      const known=base.map(h=>({f:h.f,lo:h.lo,hi:h.hi,drum:h.drum}));
+      const rh=D.analyse({mode:'kit',x:place(1.9,[[0.2,S.ts(0.5)],[0.6,S.ts(0.4)],[1.0,S.ts(0.5)],[1.4,S.ts(0.4)]]),sr,sens:1,known}).events;
+      const rk=D.analyse({mode:'kit',x:place(1.9,[[0.2,S.k(0.5)],[0.6,S.k(0.4)],[1.0,S.k(0.5)],[1.4,S.k(0.4)]]),sr,sens:1,known}).events;
+      tot+=4;okH+=rh.filter(h=>h.drum==='hat').length;okK+=rk.filter(h=>h.drum==='snare').length;}
+    check('track has kick + snare, then a "ts"-only take -> hats (≥95% right)',okH>=0.95*tot,okH+'/'+tot);
+    check('track has kick + snare, then a "k"-only take -> snare (≥95% right)',okK>=0.95*tot,okK+'/'+tot);
+  }
   run('mouth: "p k ts k" pattern',['p','ts','k','ts','p','ts','k','ts'],['kick','hat','snare','hat','kick','hat','snare','hat']);
   run('mouth: only "ts" (darker hat)',['ts','ts','ts','ts'],['hat','hat','hat','hat']);
   run('mouth: only "k"',['k','k','k','k'],['snare','snare','snare','snare']);
@@ -114,6 +125,24 @@ let fails = 0; const check = (name, ok, extra) => { console.log((ok ? 'PASS ' : 
   run('switch on: "p" + claps',['p','clap','p','clap'],['kick','clap','kick','clap'],true);
   run('switch on: "p" + snaps',['p','snap','p','snap'],['kick','snap','kick','snap'],true);
   run('switch on: claps, snaps and "ts"',['clap','ts','snap','ts','clap','ts','snap','ts'],['clap','hat','snap','hat','clap','hat','snap','hat'],true);
+}
+
+// --- 4a4. a voice where "k" and "ts" overlap in brightness and hiss (a hissy "k", a dark "ts"): the five-band energy profile tells them apart
+{
+  const noise=(n,tau)=>{const z=new Float32Array(n);for(let i=0;i<n;i++)z[i]=rnd()*Math.exp(-i/(sr*tau));return z;};
+  const V={
+    p:a=>pBurst(a),
+    k:a=>{const n=sr*0.2,z=noise(n,0.035),b=biquadBand(z,2200+700*Math.abs(rnd()),1.1,'bp'),h=biquadBand(z,4500,0.7,'hp');return b.map((v,i)=>a*(2*v+1.1*h[i]));}, // "k" with an aspirated hiss
+    ts:a=>{const n=sr*0.2,z=biquadBand(biquadBand(noise(n,0.03),2600+600*Math.abs(rnd()),0.7,'hp'),5200,0.7,'lp');return z.map(v=>v*a*1.8);},       // a dark, phone-mic "ts"
+  };
+  const run=(name,seq,want,min)=>{let ok=0,tot=0;
+    for(let s=0;s<40;s++){const x=place(0.3+seq.length*0.4,seq.map((k,i)=>[0.2+i*0.4,V[k](0.35+0.2*Math.abs(rnd()))]));
+      const r=D.analyse({mode:'kit',x,sr,sens:1}).events;tot+=want.length;
+      want.forEach((w,i)=>{const h=r.find(h=>Math.abs(h.t-(0.2+i*0.4))<0.05);if(h&&h.drum===w)ok++;});}
+    if(min!=null)check(name+' (≥'+Math.round(min*100)+'% right)',ok>=min*tot,ok+'/'+tot);else console.log('     '+name+': '+ok+'/'+tot+' right');return ok/tot;};
+  const cases=[['kick then snare take ("p k p k")',['p','k','p','k'],['kick','snare','kick','snare']],['only "k"',['k','k','k','k'],['snare','snare','snare','snare']],
+    ['only "ts" (hats recorded after kick and snare)',['ts','ts','ts','ts'],['hat','hat','hat','hat']],['"p ts k ts"',['p','ts','k','ts','p','ts','k','ts'],['kick','hat','snare','hat','kick','hat','snare','hat']]];
+  for(const [n,s,w] of cases)run('(info, an invented extreme voice) hissy "k" / dark "ts": '+n,s,w);
 }
 
 // --- 4b. a breathy "p": mostly low thump plus some hiss. Used to come out as snare.
@@ -170,6 +199,30 @@ function sing(notes, len, cents) {
   const r2 = D.analyse({ mode: 'melodic', x: sing(notes, 4, -35), sr, sens: 1 }).events;
   check('flat singer is re-centred', r2.length === notes.length && r2.every((n, i) => Math.round(n.p) === notes[i].p), r2.map(n => n.p.toFixed(2)).join(' '));
   // 44.1k too
+}
+// --- 5b. a voice wobbling around its note is one note; real steps and fast runs stay
+function singCurve(len, segs) { // segs: [t0, d, pitchAt(tt)] sung without a break in the voice
+  const x = new Float32Array(Math.round(len * sr)); for (let i = 0; i < x.length; i++) x[i] = rnd() * 0.002;
+  for (const [t0, d, pf] of segs) { let ph = 0; const a = Math.round(t0 * sr), b = Math.round((t0 + d) * sr);
+    for (let i = a; i < b; i++) { const tt = (i - a) / sr, f = 440 * Math.pow(2, (pf(tt) - 69) / 12); ph += 2 * Math.PI * f / sr;
+      const env = Math.min(1, tt / 0.015, (d - tt) / 0.02); let s = 0; for (let h = 1; h <= 8; h++) s += Math.sin(h * ph) / h * (h === 2 ? 1.4 : 1); x[i] += 0.3 * env * s; } }
+  return x;
+}
+{
+  const step = (pts) => tt => { let p = pts[0][1]; for (const [t, q] of pts) if (tt >= t) p = q; return p; };
+  const show = r => r.map(n => Math.round(n.p) + '@' + n.t.toFixed(2) + '+' + n.d.toFixed(2)).join(' ');
+  let r = D.analyse({ mode: 'melodic', x: singCurve(1.6, [[0.2, 1.0, step([[0, 60], [0.4, 61], [0.5, 60], [0.75, 59], [0.82, 60]])]]), sr, sens: 1 }).events;
+  check('wobble: a held 60 with brief slips to 61 and 59 is one note', r.length === 1 && Math.round(r[0].p) === 60, show(r));
+  r = D.analyse({ mode: 'melodic', x: singCurve(1.6, [[0.2, 1.0, tt => 62 + 0.7 * Math.sin(2 * Math.PI * 5.5 * tt)]]), sr, sens: 1 }).events;
+  check('wobble: wide vibrato (±0.7 semitone) on 62 is one note', r.length === 1 && Math.round(r[0].p) === 62, show(r));
+  r = D.analyse({ mode: 'melodic', x: singCurve(1.6, [[0.2, 1.0, step([[0, 64], [0.45, 66], [0.53, 64]])]]), sr, sens: 1 }).events;
+  check('wobble: a quick flick of 2 semitones and back is one note', r.length === 1 && Math.round(r[0].p) === 64, show(r));
+  r = D.analyse({ mode: 'melodic', x: singCurve(1.6, [[0.2, 0.9, step([[0, 60], [0.3, 61], [0.6, 60]])]]), sr, sens: 1 }).events;
+  check('real steps stay: 60-61-60, 0.3 s each, three notes', r.length === 3 && r.map(n => Math.round(n.p)).join() === '60,61,60', show(r));
+  r = D.analyse({ mode: 'melodic', x: singCurve(1.6, [[0.2, 0.75, step([[0, 60], [0.15, 62], [0.3, 64], [0.45, 65], [0.6, 67]])]]), sr, sens: 1 }).events;
+  check('fast run stays: five 0.15 s notes', r.length === 5 && r.map(n => Math.round(n.p)).join() === '60,62,64,65,67', show(r));
+  r = D.analyse({ mode: 'melodic', x: singCurve(1.6, [[0.2, 0.6, step([[0, 57], [0.3, 64]])]]), sr, sens: 1 }).events;
+  check('a real jump stays: 57 then 64', r.length === 2 && r.map(n => Math.round(n.p)).join() === '57,64', show(r));
 }
 // --- 6. theory
 check('snap to C major', D.snapPitch(61.4, 0, 'major') === 62 && D.snapPitch(61.4, 0, 'off') === 61 && D.snapPitch(66.2, 0, 'major') === 67);
