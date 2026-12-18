@@ -398,43 +398,65 @@ function kmeans1d(v,k){
   return {c,asg};
 }
 
-/* Sort hits into drums by where their energy sits:
-   kick ("p", "b", a deep "boom") has real energy below 400 Hz; hat ("ts") has most of it above 5 kHz;
-   everything else ("k", a clap, a snap, a darker "tsch") is snare.
-   known = [{f,lo,hi,drum}] from hits already on the track and from the user's own corrections: a hit that
-   sounds like one of them (brightness, low share and high share all close) follows it, but a sound with no
-   low energy is never made a kick and one with no high energy is never made a hat. */
-const KICK_LO=0.07,HAT_HI=0.5;
-function drumOf(h){return h.lo>=KICK_LO?'kick':(h.hi>=HAT_HI||h.f>=Math.log2(4500))?'hat':'snare';}
-function labelDrums(hits,mode,known){
+/* Sort hits into drums. Made for mouth sounds by default:
+   "p"/"b" = kick (it has real energy below 400 Hz), "k" = snare, "ts" = hi-hat, a held "tsss" = open hat.
+   Snare or hat is decided within the take first: when it has both, the brighter group is the hat, whatever
+   the microphone does to the absolute values. A take with only one of them uses fixed limits.
+   hands: the Drums instrument's "Claps & snaps" switch. Then hand sounds take the snare's place:
+   the darker ones become clap, the brighter ones snap; "p" and "ts" still work.
+   known = [{f,lo,hi,drum}] from hits already on the track and from the user's own corrections: a group of
+   hits that sounds like one of them follows it, but never against the sound itself (no low energy: no kick). */
+const KICK_LO=0.05,L2=Math.log2;
+const bright=h=>h.f+2*h.hi; // centre in octaves, plus how much of the sound sits above 5 kHz
+function labelDrums(hits,mode,known,hands){
   if(!hits.length)return hits;
   const vel=()=>{ // loudness is judged within each drum: a soft "ts" next to a loud "b" is still a full hat
     const mx={};for(const h of hits){const k=h.drum==='ohat'?'hat':h.drum;if(!(mx[k]>=h.level))mx[k]=h.level;}
     for(const h of hits){const dB=20*Math.log10(h.level/mx[h.drum==='ohat'?'hat':h.drum]);h.v=Math.round(clamp(118+dB*3.5,25,127));}
     return hits;};
-  if(mode==='hat'){for(const h of hits)h.drum=h.dur>0.16?'ohat':'hat';return vel();}
-  const refs=(known||[]).filter(k=>isFinite(k.f)&&k.lo!=null&&k.hi!=null).map(k=>({f:k.f,lo:k.lo,hi:k.hi,drum:k.drum==='ohat'?'hat':k.drum}));
-  // group the take's hits: same kind by their energy, and close in brightness (a gap of 0.6 octave splits a group)
-  const groups=[];
-  for(const c of ['kick','snare','hat']){
-    const idx=hits.map((h,i)=>i).filter(i=>drumOf(hits[i])===c).sort((a,b)=>hits[a].f-hits[b].f);
-    let g=[];for(const i of idx){if(g.length&&hits[i].f-hits[g[g.length-1]].f>=0.6){groups.push({c,idx:g});g=[];}g.push(i);}
-    if(g.length)groups.push({c,idx:g});
+  if(mode==='hat'){for(const h of hits){h.drum=h.dur>0.16?'ohat':'hat';h.cls=h.drum;}return vel();}
+  // 1. kick by its low energy
+  for(const h of hits)h.cls=h.lo>=KICK_LO?'kick':null;
+  // 2. snare or hat for the rest
+  const rest=hits.filter(h=>!h.cls).sort((a,b)=>bright(a)-bright(b));
+  if(rest.length){
+    let gi=-1,gap=0;for(let i=1;i<rest.length;i++){const g=bright(rest[i])-bright(rest[i-1]);if(g>gap){gap=g;gi=i;}}
+    const mf=a=>a.reduce((q,h)=>q+h.f,0)/a.length;
+    if(hands){ // claps and snaps can be as bright as a dark "ts", but they don't hiss: a hat needs 40% of its energy above 5 kHz
+      for(const h of rest)h.cls=h.hi>=0.4?'hat':'snare';
+    }else if(gi>0&&gap>=0.6&&mf(rest.slice(gi))>=L2(3000)){ // two kinds in this take: the brighter one is the hat
+      rest.forEach((h,i)=>h.cls=i<gi?'snare':'hat');
+    }else{ // one kind: fixed limits
+      for(const h of rest)h.cls=h.hi>=0.32||h.f>=L2(4500)?'hat':'snare'; // the hiss above 5 kHz is what makes a "ts"
+    }
   }
-  for(const g of groups){
-    // hits that sound like a reference vote for its drum; the group follows the majority
-    const votes={};
-    for(const i of g.idx){const h=hits[i];let best=null,bd=2.4;
-      for(const r of refs){const dist=Math.abs(h.f-r.f)/0.5+Math.abs(h.lo-r.lo)/0.1+Math.abs(h.hi-r.hi)/0.15;if(dist<bd){bd=dist;best=r;}}
-      if(best)votes[best.drum]=(votes[best.drum]||0)+1;}
-    let win=g.c,wn=0;for(const k in votes)if(votes[k]>wn){wn=votes[k];win=k;}
-    for(const i of g.idx){const h=hits[i];let d=g.c;
-      if(!(win==='kick'&&h.lo<0.04)&&!(win==='hat'&&h.hi<0.2))d=win; // a reference cannot contradict the sound itself
-      if(mode==='kicksnare'&&d==='hat')d='snare';
-      if(mode==='kit'&&d==='hat'&&h.dur>0.16)d='ohat'; // a held "tsss" is an open hat
-      h.drum=d;}
+  // 3. references: a group of similar hits (same kind, no octave gap) follows the drum most of them match
+  const refs=(known||[]).filter(k=>isFinite(k.f)&&k.lo!=null&&k.hi!=null).map(k=>({f:k.f,lo:k.lo,hi:k.hi,drum:CLS[k.drum]||k.drum}));
+  if(refs.length)for(const c of ['kick','snare','hat']){
+    const grp=hits.filter(h=>h.cls===c).sort((a,b)=>a.f-b.f),groups=[];let g=[];
+    for(const h of grp){if(g.length&&h.f-g[g.length-1].f>=1){groups.push(g);g=[];}g.push(h);}if(g.length)groups.push(g);
+    for(const g of groups){const votes={};
+      for(const h of g){let best=null,bd=2.4;
+        for(const r of refs){const dist=Math.abs(h.f-r.f)/0.5+Math.abs(h.lo-r.lo)/0.1+Math.abs(h.hi-r.hi)/0.15;if(dist<bd){bd=dist;best=r;}}
+        if(best)votes[best.drum]=(votes[best.drum]||0)+1;}
+      let win=c,wn=0;for(const k in votes)if(votes[k]>wn){wn=votes[k];win=k;}
+      for(const h of g)if(!(win==='kick'&&h.lo<0.04)&&!(win==='hat'&&h.hi<0.15&&h.f<L2(2500)))h.cls=win; // never against the sound itself
+    }
   }
+  // 4. the drum that plays
+  const sn=hits.filter(h=>h.cls==='snare');
+  for(const h of hits){let d=h.cls;
+    if(d==='hat'&&mode==='kit'&&h.dur>0.16)d='ohat'; // a held "tsss" is an open hat
+    if(d==='hat'&&mode==='kicksnare')d='snare';
+    if(d==='snare'&&hands&&mode==='kit')d=handOf(h,sn);
+    h.drum=d;}
   return vel();
+}
+const CLS={kick:'kick',snare:'snare',clap:'snare',snap:'snare',hat:'hat',ohat:'hat',crash:'hat'};
+function handOf(h,sn){ // clap or snap: two kinds in the take are split by brightness, otherwise a clap is centred below 2.4 kHz
+  const b=sn.map(x=>x.f).sort((a,c)=>a-c);let gi=-1,gap=0;for(let i=1;i<b.length;i++)if(b[i]-b[i-1]>gap){gap=b[i]-b[i-1];gi=i;}
+  if(gi>0&&gap>=0.5)return h.f>=b[gi]?'snap':'clap';
+  return h.f<L2(2900)?'clap':'snap';
 }
 
 /* ---------- Pitch tracking (YIN on a decimated signal) ---------- */
@@ -561,8 +583,8 @@ function firstSound(x,sr){
 function analyse(m){
   if(m.mode==='melodic')return {events:detectNotes(m.x,m.sr,m.sens,m.noise)};
   if(m.mode==='audio'){const t=firstSound(m.x,m.sr);return {events:t<0?[]:[{t}]};}
-  const hits=labelDrums(detectHits(m.x,m.sr,m.sens),m.mode,m.known);
-  return {events:hits.map(h=>({t:h.t,d:h.dur,drum:h.drum,v:h.v,f:h.f,lo:h.lo,hi:h.hi}))};
+  const hits=labelDrums(detectHits(m.x,m.sr,m.sens),m.mode,m.known,!!m.hands);
+  return {events:hits.map(h=>({t:h.t,d:h.dur,drum:h.drum,cls:h.cls,v:h.v,f:h.f,lo:h.lo,hi:h.hi}))};
 }
 
 /* Delay between scheduled clicks and where they show up in the recording (latency calibration) */
@@ -677,7 +699,7 @@ const mel=(name,group,color,program,eq,rev,dly,extra)=>Object.assign({name,kind:
 const INST={
   kicksnare:{name:'Kick + snare',kind:'drum',mode:'kicksnare',color:'#FFB648',eq:[30,16000],rev:0,hint:'Beatbox it: “p” or “b” for kick, “k” for snare.'},
   hat:{name:'Hi-hat',kind:'drum',mode:'hat',color:'#6FE3CB',eq:[450,20000],rev:0,hint:'Go “ts ts ts”. Hold a long “tsss” for an open hat.'},
-  kit:{name:'Drums',chip:'Drums',kind:'drum',mode:'kit',color:'#FFB648',eq:[30,20000],rev:0,hint:'Beatbox, clap or snap. Deep sounds become kick, middle ones snare, bright ones hat, a long “tsss” an open hat. Change what a row plays under Sounds.'},
+  kit:{name:'Drums',chip:'Drums',kind:'drum',mode:'kit',color:'#FFB648',eq:[30,20000],rev:0,hint:'Beatbox it: “p” for kick, “k” for snare, “ts” for hi-hat, a held “tsss” for an open hat. Turn on “Claps & snaps” to clap or snap your fingers instead of “k”.'},
   bass:mel('Synth bass','Bass','#6EA8FF',38,[35,5000],0,0,{chip:'Bass'}),
   sub:mel('Sub bass','Bass','#6EA8FF',39,[25,1500],0),
   bass808:mel('808 bass','Bass','#6EA8FF',38,[25,4000],0),
@@ -730,7 +752,7 @@ function idleStatus(){
 /* ---------- persistence ---------- */
 function snapshot(withAudio){
   return {v:2,bpm:S.bpm,bars:S.bars,grid:S.grid,scale:S.scale,keyRoot:S.keyRoot,click:S.click,listen:S.listen,firstTake:S.firstTake,latencyMs:S.latencyMs,sens:S.sens,duck:S.duck,learned:S.learned,
-    tracks:S.tracks.map(t=>({inst:t.inst,kit:t.kit,map:t.map||null,akey:t.akey||null,vol:t.vol,mute:t.mute,dyn:t.dyn,octave:t.octave,eq:t.eq,rev:t.rev,lenBeats:t.lenBeats,notes:t.notes,
+    tracks:S.tracks.map(t=>({inst:t.inst,kit:t.kit,map:t.map||null,hands:!!t.hands,akey:t.akey||null,vol:t.vol,mute:t.mute,dyn:t.dyn,octave:t.octave,eq:t.eq,rev:t.rev,lenBeats:t.lenBeats,notes:t.notes,
       audio:withAudio&&t.audio?{sr:t.audio.sr,bpm:t.audio.bpm,b64:pcmToB64(t.audio.data)}:null}))};
 }
 function restore(o){
@@ -740,7 +762,7 @@ function restore(o){
   for(const t of o.tracks||[]){
     if(t.inst==='kicksnare'||t.inst==='hat')t.inst='kit'; // older projects: all drums are one instrument now
     if(!INST[t.inst])continue;
-    const tr=newTrack(t.inst);Object.assign(tr,{vol:t.vol??0.8,mute:!!t.mute,dyn:t.dyn!==false,octave:t.octave||0,lenBeats:t.lenBeats||0,notes:t.notes||[]});
+    const tr=newTrack(t.inst);Object.assign(tr,{hands:!!t.hands,vol:t.vol??0.8,mute:!!t.mute,dyn:t.dyn!==false,octave:t.octave||0,lenBeats:t.lenBeats||0,notes:t.notes||[]});
     if(t.kit&&KIT_NAMES[t.kit])tr.kit=t.kit;if(t.map)tr.map=t.map;if(t.akey)tr.akey=t.akey;if(t.eq&&t.eq.hp!=null)tr.eq={hp:+t.eq.hp,lp:+t.eq.lp};if(t.rev!=null)tr.rev=+t.rev;
     if(t.audio&&t.audio.b64)tr.audio={sr:t.audio.sr,bpm:t.audio.bpm,data:b64ToPcm(t.audio.b64)};
     else if(INST[t.inst].kind==='audio'){tr.savedLen=tr.lenBeats;tr.lenBeats=0;}
@@ -1230,7 +1252,7 @@ function cancelRec(msg){
 }
 function fade(d,sr){const n=Math.min(d.length>>1,Math.round(sr*0.006));for(let i=0;i<n;i++){const g=i/n;d[i]*=g;d[d.length-1-i]*=g;}}
 /* What the sorter may compare a new take against: hits already on this track and hits the user has corrected */
-function drumNote(tr,e,t,sp){const drum=(tr.map&&tr.map[e.drum])||e.drum,n={t,drum,c:e.drum,v:e.v,f:e.f,lo:e.lo,hi:e.hi};if(drum==='ohat')n.d=Math.max(0.25,e.d/sp);return n;}
+function drumNote(tr,e,t,sp){const drum=(tr.map&&tr.map[e.drum])||e.drum,n={t,drum,c:e.cls||CLASS_OF[e.drum]||e.drum,v:e.v,f:e.f,lo:e.lo,hi:e.hi};if(drum==='ohat')n.d=Math.max(0.25,e.d/sp);return n;}
 function setRowSound(tr,from,to){ // every hit on one row becomes another sound; later takes follow
   if(from===to)return;keep(tr);const cls=new Map();
   for(const n of tr.notes)if(n.drum===from){n.drum=to;const c=n.c||CLASS_OF[from];cls.set(c,(cls.get(c)||0)+1);if(to==='ohat'&&!n.d)n.d=0.5;}
@@ -1250,7 +1272,7 @@ async function finishRec(){
       if(pk<0.01)setStatus(NOTHING,6000);
       else{const layered=!!tr.audio;fade(data,sr);for(const s of activeSrc)try{s.stop();}catch(e){}commitTake(tr,{audio:{data,sr,bpm:R.bpm},lenBeats:len});S.tracks.forEach(kickAudio);setStatus(layered?'Voice recorded on top of the earlier take.':'Voice recorded.',3000);}
     }else{
-      const res=await analyse({mode:I.kind==='drum'?I.mode:'melodic',x,sr,sens:S.sens,known:knownDrums(tr),noise:noise.some(v=>v!==0)?noise:null});
+      const res=await analyse({mode:I.kind==='drum'?I.mode:'melodic',x,sr,sens:S.sens,known:knownDrums(tr),hands:!!tr.hands,noise:noise.some(v=>v!==0)?noise:null});
       const notes=[],had=tr.lenBeats>0?tr.notes.length:0;
       for(const e of res.events){
         let t=(e.t-pre)/sp;if(t<-pre/sp||t>=len)continue;
@@ -1269,7 +1291,7 @@ async function finishFree(){
   await sleep(130);
   const x=capSlice(R.tStart,tStop+0.05);capStop();lastRaw={x,sr,kind:I.kind,name:I.name};
   try{
-    const res=await analyse({mode:I.kind==='drum'?I.mode:I.kind==='audio'?'audio':'melodic',x,sr,sens:S.sens,known:knownDrums(tr)});
+    const res=await analyse({mode:I.kind==='drum'?I.mode:I.kind==='audio'?'audio':'melodic',x,sr,sens:S.sens,known:knownDrums(tr),hands:!!tr.hands});
     if(!res.events.length){setStatus(NOTHING,6000);endRec();return;}
     const first=Math.max(0,res.events[0].t),L=(tStop-R.tStart)-first+R.lat/2,tm=DSP.tempoFromLength(L);
     if(!tm){setStatus('That take was too short to loop. Aim for at least one bar, and stop on the first beat of the next round.',7000);endRec();return;}
@@ -1563,6 +1585,8 @@ function renderTracks(){
       if(missing.length){const add=h('select',{'aria-label':'Add a drum sound',onchange:e=>{if(!e.target.value)return;tr.extra=(tr.extra||[]).concat(e.target.value);renderTracks();setStatus('Double-tap the new row to add hits, or drag hits into it.',4000);}},
         h('option',{value:'',textContent:'+ Sound'}));for(const k of missing)add.append(h('option',{value:k,textContent:DRUM_NAME[k]}));snd.append(add);}
       extraRows.push(snd);
+      row3.append(h('button',{className:'sm',textContent:'Claps & snaps','aria-pressed':String(!!tr.hands),title:'Clap your hands or snap your fingers instead of “k”: claps become clap, snaps become snap. “p” and “ts” still work.',
+        onclick:e=>{tr.hands=!tr.hands;e.target.setAttribute('aria-pressed',String(tr.hands));save();setStatus(tr.hands?'Claps & snaps on: clap or snap instead of “k”. The next take listens for them.':'Claps & snaps off: “k” is the snare again.',4000);}}));
     }
     row3.append(
       h('button',{className:'sm',textContent:'Effects','aria-pressed':String(tr.eqOpen),title:'Low cut, high cut and reverb for this instrument',onclick:()=>{tr.eqOpen=!tr.eqOpen;renderTracks();}}),

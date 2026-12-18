@@ -14,6 +14,8 @@ PATCH = """
     else if(kind==='p'){ const b=c.createBuffer(1,c.sampleRate*0.3,c.sampleRate), d=b.getChannelData(0); for(let i=0;i<d.length;i++)d[i]=Math.random()*2-1;
       const s=c.createBufferSource(); s.buffer=b; const lo=c.createBiquadFilter(); lo.type='lowpass'; lo.frequency.value=700; const hi=c.createBiquadFilter(); hi.type='highpass'; hi.frequency.value=3000; const hg=c.createGain(); hg.gain.value=0.22;
       g.gain.setValueAtTime(amp*2,t); g.gain.exponentialRampToValueAtTime(0.001,t+0.06); s.connect(lo).connect(g); s.connect(hi).connect(hg).connect(g); s.start(t); s.stop(t+0.07); }
+    else if(kind==='clap'){ const b=c.createBuffer(1,c.sampleRate*0.25,c.sampleRate), d=b.getChannelData(0); for(let i=0;i<d.length;i++)d[i]=(Math.random()*2-1)*(Math.exp(-i/(c.sampleRate*0.003))+0.35*Math.exp(-i/(c.sampleRate*0.05)));
+      const s=c.createBufferSource(); s.buffer=b; const f=c.createBiquadFilter(); f.type='bandpass'; f.frequency.value=1400; f.Q.value=0.9; g.gain.setValueAtTime(amp*2.5,t); s.connect(f).connect(g); s.start(t); }
     else { const b=c.createBuffer(1,c.sampleRate*0.3,c.sampleRate), d=b.getChannelData(0); for(let i=0;i<d.length;i++)d[i]=Math.random()*2-1;
       const s=c.createBufferSource(); s.buffer=b; const f=c.createBiquadFilter(); f.type=kind==='snare'?'bandpass':'highpass'; f.frequency.value=kind==='snare'?2500:7000; f.Q.value=1;
       const len=kind==='ohat'?0.3:0.05; g.gain.setValueAtTime(amp,t); if(kind==='ohat')g.gain.setValueAtTime(amp*0.8,t+0.22); g.gain.exponentialRampToValueAtTime(0.001,t+len); s.connect(f).connect(g); s.start(t); s.stop(t+len+0.01); } };
@@ -193,6 +195,17 @@ async def main():
         check('tap again unmutes, hold solos', r==[False,True], r)
         await add_inst(page,'Drums'); r = await page.evaluate("[window.melodeas.S.tracks.length,[...document.querySelectorAll('.chip.has')].map(c=>c.textContent)]")
         check('+ adds a second drum instrument', r[0]==2 and 'Drums 2' in r[1], r)
+        # "Claps & snaps" on a fresh drum instrument: hand claps become clap, "p" stays kick
+        await page.evaluate("window.melodeas.S.learned.length=0")  # the drag test above taught it that a "p" is a snare
+        await page.click('#panel button:has-text("Claps & snaps")')
+        r = await page.evaluate("window.melodeas.S.tracks[1].hands")
+        check('Claps & snaps switch turns on', r is True, r)
+        await page.click('#rec'); await wait_state(page,'armed')
+        await page.evaluate("()=>{ const m=window.melodeas, sp=60/m.S.bpm; for(const b of [0,4]) window.__burst('p', m.R.tStart+b*sp, 0.5); for(const b of [2,6]) window.__burst('clap', m.R.tStart+b*sp, 0.5); }")
+        await wait_state(page,'idle')
+        r = await page.evaluate("window.melodeas.S.tracks[1].notes.map(n=>n.drum)")
+        check('with the switch on: "p" = kick, hand clap = clap', r==['kick','clap','kick','clap'], r)
+        await page.evaluate("(()=>{const m=window.melodeas,t=m.S.tracks[1];t.notes=[];t.lenBeats=0;t.map=null;t.hands=false;m.invalidate();m.renderTracks();})()")
         # a whole row changes sound, and the next take follows (fresh drum instrument, no earlier corrections)
         await page.evaluate("window.melodeas.S.learned.length=0")
         await page.click('#rec'); await wait_state(page,'armed')

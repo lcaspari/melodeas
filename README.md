@@ -36,7 +36,7 @@ What to perform:
 
 | Track | What to do |
 | --- | --- |
-| Drums | beatbox ("p" or "b" for kick, "k" for snare, "ts" for hat, a held "tsss" for an open hat as long as you hold it), or clap, snap your fingers or make a deep "boom". Deep sounds become kick, middle ones snare, bright ones hat. Only the drums you actually recorded get a row on the board |
+| Drums | beatbox: "p" or "b" for kick, "k" for snare, "ts" for hi-hat, a held "tsss" for an open hat as long as you hold it. Turn on **Claps & snaps** on the instrument to clap your hands (clap) or snap your fingers (snap) instead of "k"; "p" and "ts" still work. Only the drums you actually recorded get a row on the board |
 | Toms | "dum dum" at different pitches; higher and lower sounds become higher and lower toms |
 | Bass, Lead, Pluck, Keys, Pad, Brass | sing or hum, one note at a time |
 | Voice | recorded as audio, not converted |
@@ -70,7 +70,7 @@ In the selected instrument: drag a note to move it in time and pitch (or between
 - **Timing offset:** sound takes time to leave the speakers and return through the mic. The page estimates this; "Measure with speakers" in Settings measures it properly.
 - **Background noise:** before detection the take is filtered below 90 Hz (drums) or 55 Hz (melodies), the steady background is estimated per frequency from the quietest fifth of the take and subtracted, and a hit must stand clearly above it. In a noisy place, sounds centred below 200 Hz (road bumps, engine rumble) are ignored. Melodies use the quiet count-in before the take to set their loudness gate. On synthetic car noise this took noise-only takes from about 30 false kicks to none.
 - **Detection:** onsets come from spectral flux, drums are sorted by where their energy sits (see below), pitch comes from the YIN algorithm. Velocity follows how loud each hit or note was.
-- **Kick, snare or hat:** each hit is judged by where its energy sits: a kick ("p", "b", a deep "boom") has real energy below 400 Hz, a hat ("ts") has most of it above 5 kHz, and everything else ("k", a clap, a snap) is a snare. Hits already on the track and hits you dragged to another drum are remembered: a group of similar sounds in a new take follows them, but a sound with no low energy is never made a kick. Settings → "Forget them" clears these corrections; Settings → "Last take: Save as WAV" saves the raw recording.
+- **Kick, snare or hat:** made for mouth sounds. A kick ("p", "b") has real energy below 400 Hz. Snare or hat is decided within the take first: when a take has both "k" and "ts", the brighter group is the hat, whatever the microphone does to the absolute values. A take with only one of them calls a sound a hat when at least about a third of its energy is above 5 kHz (the hiss of "ts"). With **Claps & snaps** on, hand sounds replace the "k": darker ones become clap, brighter ones snap, and a hat must hiss (40% above 5 kHz). Hits already on the track and hits you dragged to another drum are remembered: a group of similar sounds in a new take follows them, but never against the sound itself. Settings → "Forget them" clears these corrections; Settings → "Last take: Save as WAV" saves the raw recording.
 - **Each track keeps its own length**, so a 1-bar beat keeps repeating under a 4-bar bass line if you change "Loop length" between takes.
 - **Playback:** each instrument track is rendered once into an audio buffer and looped, so many tracks play smoothly. Editing a track re-renders just that track in the background.
 

@@ -15,7 +15,7 @@ function burst(kind, amp) {
     for (let i = 0; i < n; i++) x[i] = amp * (0.8 * Math.sin(2 * Math.PI * 110 * i / sr) * Math.exp(-i / (sr * 0.05)) + 1.5 * lp[i]);
   } else if (kind === 'snare') { // "k": mid noise
     const nz = new Float32Array(n); for (let i = 0; i < n; i++) nz[i] = rnd() * Math.exp(-i / (sr * 0.03));
-    const bp = biquadBand(nz, 2800, 1.2, 'bp'); for (let i = 0; i < n; i++) x[i] = amp * 2 * bp[i];
+    const bp = biquadBand(nz, 1900, 1.2, 'bp'); for (let i = 0; i < n; i++) x[i] = amp * 2 * bp[i]; // a real "k" is centred around 2 kHz
   } else { // "ts": bright noise; 'ohat' rings longer
     const tau = kind === 'ohat' ? 0.25 : 0.02;
     const nz = new Float32Array(n); for (let i = 0; i < n; i++) nz[i] = rnd() * Math.exp(-i / (sr * tau));
@@ -87,6 +87,33 @@ let fails = 0; const check = (name, ok, extra) => { console.log((ok ? 'PASS ' : 
   check('drums: deep "boom" = kick, hand clap = snare',r.length===4&&r.map(h=>h.drum).join()==='kick,snare,kick,snare',r.map(h=>h.drum+'@'+Math.round(2**h.f)+'Hz').join(' '));
   const r2=D.analyse({mode:'kit',x:place(2.4,[[0.2,boom(0.4)],[0.7,snap(0.5)],[1.2,boom(0.4)],[1.7,snap(0.5)]]),sr,sens:1}).events;
   check('drums: finger snap is found and is not kick',r2.length===4&&r2[1].drum!=='kick'&&r2[3].drum!=='kick',r2.map(h=>h.drum+'@'+Math.round(2**h.f)+'Hz').join(' '));
+}
+
+// --- 4a3. mouth sounds by default; claps and snaps only with the switch on. Many random variations each.
+{
+  const noise=(n,tau)=>{const z=new Float32Array(n);for(let i=0;i<n;i++)z[i]=rnd()*Math.exp(-i/(sr*tau));return z;};
+  const S={
+    k:a=>{const n=sr*0.2,z=biquadBand(noise(n,0.03),1600+900*Math.abs(rnd()),1.2,'bp');return z.map(v=>v*a*2);},               // "k", centred 1.6-2.5 kHz
+    ts:a=>{const n=sr*0.2,z=biquadBand(biquadBand(noise(n,0.025),2800+900*Math.abs(rnd()),0.7,'hp'),7000,0.7,'lp');return z.map(v=>v*a*1.6);}, // a darker "ts" (phone mic)
+    tss:a=>{const n=sr*0.45,z=biquadBand(biquadBand(noise(n,0.2),3000,0.7,'hp'),7000,0.7,'lp');return z.map(v=>v*a*1.6);},
+    p:a=>pBurst(a),
+    clap:a=>{const n=sr*0.2,z=new Float32Array(n);for(let i=0;i<n;i++)z[i]=rnd()*(Math.exp(-i/(sr*0.003))+0.35*Math.exp(-i/(sr*0.05)));return biquadBand(z,1200+600*Math.abs(rnd()),0.9,'bp').map(v=>v*a*2.5);},
+    snap:a=>{const n=sr*0.1,z=noise(n,0.005);return biquadBand(z,2900+600*Math.abs(rnd()),1.6,'bp').map(v=>v*a*3);},
+  };
+  const run=(name,seq,want,hands)=>{let ok=0,tot=0,bad=[];
+    for(let s=0;s<40;s++){const x=place(0.3+seq.length*0.4,seq.map((k,i)=>[0.2+i*0.4,S[k](0.5)]));
+      const r=D.analyse({mode:'kit',x,sr,sens:1,hands}).events;tot+=want.length;
+      want.forEach((w,i)=>{const h=r.find(h=>Math.abs(h.t-(0.2+i*0.4))<0.05);if(h&&h.drum===w)ok++;else if(bad.length<4)bad.push((h?h.drum:'none')+'@'+(h?Math.round(2**h.f):''));});}
+    check(name+' (≥95% right)',ok>=0.95*tot,ok+'/'+tot+(bad.length?'  e.g. '+bad.join(' '):''));};
+  run('mouth: "p k ts k" pattern',['p','ts','k','ts','p','ts','k','ts'],['kick','hat','snare','hat','kick','hat','snare','hat']);
+  run('mouth: only "ts" (darker hat)',['ts','ts','ts','ts'],['hat','hat','hat','hat']);
+  run('mouth: only "k"',['k','k','k','k'],['snare','snare','snare','snare']);
+  run('mouth: "k" and darker "ts" alone',['k','ts','k','ts'],['snare','hat','snare','hat']);
+  run('mouth: held "tsss" = open hat',['p','tss','k','ts'],['kick','ohat','snare','hat']);
+  run('switch off: a clap counts as snare',['p','clap','p','clap'],['kick','snare','kick','snare']);
+  run('switch on: "p" + claps',['p','clap','p','clap'],['kick','clap','kick','clap'],true);
+  run('switch on: "p" + snaps',['p','snap','p','snap'],['kick','snap','kick','snap'],true);
+  run('switch on: claps, snaps and "ts"',['clap','ts','snap','ts','clap','ts','snap','ts'],['clap','hat','snap','hat','clap','hat','snap','hat'],true);
 }
 
 // --- 4b. a breathy "p": mostly low thump plus some hiss. Used to come out as snare.

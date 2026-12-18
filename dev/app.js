@@ -15,7 +15,7 @@ const mel=(name,group,color,program,eq,rev,dly,extra)=>Object.assign({name,kind:
 const INST={
   kicksnare:{name:'Kick + snare',kind:'drum',mode:'kicksnare',color:'#FFB648',eq:[30,16000],rev:0,hint:'Beatbox it: “p” or “b” for kick, “k” for snare.'},
   hat:{name:'Hi-hat',kind:'drum',mode:'hat',color:'#6FE3CB',eq:[450,20000],rev:0,hint:'Go “ts ts ts”. Hold a long “tsss” for an open hat.'},
-  kit:{name:'Drums',chip:'Drums',kind:'drum',mode:'kit',color:'#FFB648',eq:[30,20000],rev:0,hint:'Beatbox, clap or snap. Deep sounds become kick, middle ones snare, bright ones hat, a long “tsss” an open hat. Change what a row plays under Sounds.'},
+  kit:{name:'Drums',chip:'Drums',kind:'drum',mode:'kit',color:'#FFB648',eq:[30,20000],rev:0,hint:'Beatbox it: “p” for kick, “k” for snare, “ts” for hi-hat, a held “tsss” for an open hat. Turn on “Claps & snaps” to clap or snap your fingers instead of “k”.'},
   bass:mel('Synth bass','Bass','#6EA8FF',38,[35,5000],0,0,{chip:'Bass'}),
   sub:mel('Sub bass','Bass','#6EA8FF',39,[25,1500],0),
   bass808:mel('808 bass','Bass','#6EA8FF',38,[25,4000],0),
@@ -68,7 +68,7 @@ function idleStatus(){
 /* ---------- persistence ---------- */
 function snapshot(withAudio){
   return {v:2,bpm:S.bpm,bars:S.bars,grid:S.grid,scale:S.scale,keyRoot:S.keyRoot,click:S.click,listen:S.listen,firstTake:S.firstTake,latencyMs:S.latencyMs,sens:S.sens,duck:S.duck,learned:S.learned,
-    tracks:S.tracks.map(t=>({inst:t.inst,kit:t.kit,map:t.map||null,akey:t.akey||null,vol:t.vol,mute:t.mute,dyn:t.dyn,octave:t.octave,eq:t.eq,rev:t.rev,lenBeats:t.lenBeats,notes:t.notes,
+    tracks:S.tracks.map(t=>({inst:t.inst,kit:t.kit,map:t.map||null,hands:!!t.hands,akey:t.akey||null,vol:t.vol,mute:t.mute,dyn:t.dyn,octave:t.octave,eq:t.eq,rev:t.rev,lenBeats:t.lenBeats,notes:t.notes,
       audio:withAudio&&t.audio?{sr:t.audio.sr,bpm:t.audio.bpm,b64:pcmToB64(t.audio.data)}:null}))};
 }
 function restore(o){
@@ -78,7 +78,7 @@ function restore(o){
   for(const t of o.tracks||[]){
     if(t.inst==='kicksnare'||t.inst==='hat')t.inst='kit'; // older projects: all drums are one instrument now
     if(!INST[t.inst])continue;
-    const tr=newTrack(t.inst);Object.assign(tr,{vol:t.vol??0.8,mute:!!t.mute,dyn:t.dyn!==false,octave:t.octave||0,lenBeats:t.lenBeats||0,notes:t.notes||[]});
+    const tr=newTrack(t.inst);Object.assign(tr,{hands:!!t.hands,vol:t.vol??0.8,mute:!!t.mute,dyn:t.dyn!==false,octave:t.octave||0,lenBeats:t.lenBeats||0,notes:t.notes||[]});
     if(t.kit&&KIT_NAMES[t.kit])tr.kit=t.kit;if(t.map)tr.map=t.map;if(t.akey)tr.akey=t.akey;if(t.eq&&t.eq.hp!=null)tr.eq={hp:+t.eq.hp,lp:+t.eq.lp};if(t.rev!=null)tr.rev=+t.rev;
     if(t.audio&&t.audio.b64)tr.audio={sr:t.audio.sr,bpm:t.audio.bpm,data:b64ToPcm(t.audio.b64)};
     else if(INST[t.inst].kind==='audio'){tr.savedLen=tr.lenBeats;tr.lenBeats=0;}
@@ -568,7 +568,7 @@ function cancelRec(msg){
 }
 function fade(d,sr){const n=Math.min(d.length>>1,Math.round(sr*0.006));for(let i=0;i<n;i++){const g=i/n;d[i]*=g;d[d.length-1-i]*=g;}}
 /* What the sorter may compare a new take against: hits already on this track and hits the user has corrected */
-function drumNote(tr,e,t,sp){const drum=(tr.map&&tr.map[e.drum])||e.drum,n={t,drum,c:e.drum,v:e.v,f:e.f,lo:e.lo,hi:e.hi};if(drum==='ohat')n.d=Math.max(0.25,e.d/sp);return n;}
+function drumNote(tr,e,t,sp){const drum=(tr.map&&tr.map[e.drum])||e.drum,n={t,drum,c:e.cls||CLASS_OF[e.drum]||e.drum,v:e.v,f:e.f,lo:e.lo,hi:e.hi};if(drum==='ohat')n.d=Math.max(0.25,e.d/sp);return n;}
 function setRowSound(tr,from,to){ // every hit on one row becomes another sound; later takes follow
   if(from===to)return;keep(tr);const cls=new Map();
   for(const n of tr.notes)if(n.drum===from){n.drum=to;const c=n.c||CLASS_OF[from];cls.set(c,(cls.get(c)||0)+1);if(to==='ohat'&&!n.d)n.d=0.5;}
@@ -588,7 +588,7 @@ async function finishRec(){
       if(pk<0.01)setStatus(NOTHING,6000);
       else{const layered=!!tr.audio;fade(data,sr);for(const s of activeSrc)try{s.stop();}catch(e){}commitTake(tr,{audio:{data,sr,bpm:R.bpm},lenBeats:len});S.tracks.forEach(kickAudio);setStatus(layered?'Voice recorded on top of the earlier take.':'Voice recorded.',3000);}
     }else{
-      const res=await analyse({mode:I.kind==='drum'?I.mode:'melodic',x,sr,sens:S.sens,known:knownDrums(tr),noise:noise.some(v=>v!==0)?noise:null});
+      const res=await analyse({mode:I.kind==='drum'?I.mode:'melodic',x,sr,sens:S.sens,known:knownDrums(tr),hands:!!tr.hands,noise:noise.some(v=>v!==0)?noise:null});
       const notes=[],had=tr.lenBeats>0?tr.notes.length:0;
       for(const e of res.events){
         let t=(e.t-pre)/sp;if(t<-pre/sp||t>=len)continue;
@@ -607,7 +607,7 @@ async function finishFree(){
   await sleep(130);
   const x=capSlice(R.tStart,tStop+0.05);capStop();lastRaw={x,sr,kind:I.kind,name:I.name};
   try{
-    const res=await analyse({mode:I.kind==='drum'?I.mode:I.kind==='audio'?'audio':'melodic',x,sr,sens:S.sens,known:knownDrums(tr)});
+    const res=await analyse({mode:I.kind==='drum'?I.mode:I.kind==='audio'?'audio':'melodic',x,sr,sens:S.sens,known:knownDrums(tr),hands:!!tr.hands});
     if(!res.events.length){setStatus(NOTHING,6000);endRec();return;}
     const first=Math.max(0,res.events[0].t),L=(tStop-R.tStart)-first+R.lat/2,tm=DSP.tempoFromLength(L);
     if(!tm){setStatus('That take was too short to loop. Aim for at least one bar, and stop on the first beat of the next round.',7000);endRec();return;}
@@ -901,6 +901,8 @@ function renderTracks(){
       if(missing.length){const add=h('select',{'aria-label':'Add a drum sound',onchange:e=>{if(!e.target.value)return;tr.extra=(tr.extra||[]).concat(e.target.value);renderTracks();setStatus('Double-tap the new row to add hits, or drag hits into it.',4000);}},
         h('option',{value:'',textContent:'+ Sound'}));for(const k of missing)add.append(h('option',{value:k,textContent:DRUM_NAME[k]}));snd.append(add);}
       extraRows.push(snd);
+      row3.append(h('button',{className:'sm',textContent:'Claps & snaps','aria-pressed':String(!!tr.hands),title:'Clap your hands or snap your fingers instead of “k”: claps become clap, snaps become snap. “p” and “ts” still work.',
+        onclick:e=>{tr.hands=!tr.hands;e.target.setAttribute('aria-pressed',String(tr.hands));save();setStatus(tr.hands?'Claps & snaps on: clap or snap instead of “k”. The next take listens for them.':'Claps & snaps off: “k” is the snare again.',4000);}}));
     }
     row3.append(
       h('button',{className:'sm',textContent:'Effects','aria-pressed':String(tr.eqOpen),title:'Low cut, high cut and reverb for this instrument',onclick:()=>{tr.eqOpen=!tr.eqOpen;renderTracks();}}),
